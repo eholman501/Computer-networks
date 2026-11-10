@@ -1,0 +1,11 @@
+{
+    "nodes": ["H1", "RA", "RB", "RC", "RD", "H2"],
+    "links": [
+        {"from": "H1", "to": "RA", "cost": 1},
+        {"from": "RA", "to": "RB", "cost": 1},
+        {"from": "RA", "to": "RC", "cost": 1},
+        {"from": "RB", "to": "RD", "cost": 1},
+        {"from": "RC", "to": "RD", "cost": 1},
+        {"from": "RD", "to": "H2", "cost": 1}
+    ]
+}
