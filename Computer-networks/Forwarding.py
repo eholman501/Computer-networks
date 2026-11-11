@@ -1,4 +1,5 @@
 import json
+import math
 import random
 import re
 import sys
@@ -9,7 +10,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from socket import AF_INET, SOCK_DGRAM, socket
 
-CONFIG_FILE = sys.argv[1] if len(sys.argv) > 1 else "topology.json"
 INITIAL_HOP_LIMIT = 16
 REQUEST_TIMEOUT_SECONDS = 5.0
 MAX_PACKET_BYTES = 1200
@@ -36,9 +36,9 @@ def load_config(path):
     address_owner, endpoint_owner = {}, {}
     for dev, d in devices.items():
         if not isinstance(d, dict):
-            errors.append(f"{dev}: must be an object with role, address, udp, neighbors, routes")
+            errors.append(f"{dev}: must be an object with role, address, and udp")
             continue
-        missing = [k for k in ("role", "address", "udp", "neighbors", "routes") if k not in d]
+        missing = [k for k in ("role", "address", "udp") if k not in d]
         if missing:
             errors.append(f"{dev}: missing {', '.join(missing)}")
             continue
@@ -58,33 +58,99 @@ def load_config(path):
             errors.append(f"{dev}: UDP endpoint {udp} is already used by {endpoint_owner[tuple(udp)]}")
         else:
             endpoint_owner[tuple(udp)] = dev
-        if not isinstance(d["neighbors"], list):
-            errors.append(f"{dev}: neighbors must be a list of device names")
-        if not isinstance(d["routes"], dict):
-            errors.append(f"{dev}: routes must map destination addresses to neighbor names")
     if errors:
         sys.exit(f"Config errors in {path}:\n  " + "\n  ".join(errors))
 
-    hosts = {dev for dev, d in devices.items() if d["role"] == "host"}
-    for dev, d in devices.items():
-        for nb in d["neighbors"]:
-            if nb not in devices:
-                errors.append(f"{dev}: neighbor {nb} is not a device")
-            elif dev not in devices[nb]["neighbors"]:
-                errors.append(f"{dev} lists {nb} as a neighbor, but {nb} doesn't list {dev}")
-            elif dev in hosts and nb in hosts:
-                errors.append(f"{dev} and {nb} are both hosts; hosts must connect through routers")
-        for dst, hop in d["routes"].items():
-            if dst not in address_owner:
-                warnings.append(f"{dev}: route for unknown address {dst}")
-            if hop not in d["neighbors"]:
-                warnings.append(f"{dev}: next hop {hop} for {dst} is not a neighbor")
-        for h in sorted(hosts - {dev}):
-            if devices[h]["address"] not in d["routes"]:
-                warnings.append(f"{dev}: no route to {h} ({devices[h]['address']})")
-    if errors:
-        sys.exit(f"Config errors in {path}:\n  " + "\n  ".join(errors))
     return devices, warnings, config.get("link_conditions", [])
+
+
+def load_topology(path):
+    try:
+        with open(path, encoding="utf-8") as topology_file:
+            topology = json.load(topology_file)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Topology error in {path}, line {error.lineno}: {error.msg}") from error
+
+    nodes = topology.get("nodes") if isinstance(topology, dict) else None
+    links = topology.get("links") if isinstance(topology, dict) else None
+    if not isinstance(nodes, list) or not nodes or not all(isinstance(node, str) for node in nodes):
+        raise ValueError(f"Topology error: {path} must contain a non-empty 'nodes' list")
+    if len(set(nodes)) != len(nodes):
+        raise ValueError(f"Topology error: {path} contains duplicate node IDs")
+    if not isinstance(links, list):
+        raise ValueError(f"Topology error: {path} must contain a 'links' list")
+
+    graph = {node: {} for node in nodes}
+    errors = []
+    seen_links = set()
+    for index, link in enumerate(links, start=1):
+        label = f"link {index}"
+        if not isinstance(link, dict):
+            errors.append(f"{label} must be an object")
+            continue
+        missing = [field for field in ("from", "to", "cost") if field not in link]
+        if missing:
+            errors.append(f"{label} is missing {', '.join(missing)}")
+            continue
+        source, destination, cost = link["from"], link["to"], link["cost"]
+        if not isinstance(source, str) or source not in graph:
+            errors.append(f"{label} has unknown source node {source!r}")
+            continue
+        if not isinstance(destination, str) or destination not in graph:
+            errors.append(f"{label} has unknown destination node {destination!r}")
+            continue
+        if source == destination:
+            errors.append(f"{label} cannot connect a node to itself")
+            continue
+        if not is_number(cost) or not math.isfinite(cost) or cost <= 0:
+            errors.append(f"{label} cost must be a finite positive number")
+            continue
+        edge = tuple(sorted((source, destination)))
+        if edge in seen_links:
+            errors.append(f"link {source} - {destination} is listed more than once")
+            continue
+        seen_links.add(edge)
+        graph[source][destination] = cost
+        graph[destination][source] = cost
+    if errors:
+        raise ValueError("Topology errors in {}:\n  {}".format(path, "\n  ".join(errors)))
+    return graph
+
+
+def get_forwarding_table(topology_file, router_id):
+    """Return shortest paths from router_id using custom Dijkstra's algorithm."""
+    graph = load_topology(topology_file)
+    if router_id not in graph:
+        raise ValueError(f"Unknown router ID: {router_id}")
+
+    distances = {router_id: 0}
+    paths = {router_id: (router_id,)}
+    unvisited = set(graph)
+    while unvisited:
+        reachable = [node for node in unvisited if node in distances]
+        if not reachable:
+            break
+        current = min(reachable, key=lambda node: (distances[node], paths[node]))
+        unvisited.remove(current)
+        for neighbor, cost in sorted(graph[current].items()):
+            if neighbor not in unvisited:
+                continue
+            candidate_distance = distances[current] + cost
+            candidate_path = paths[current] + (neighbor,)
+            existing = (distances.get(neighbor, math.inf), paths.get(neighbor, ()))
+            if (candidate_distance, candidate_path) < existing:
+                distances[neighbor] = candidate_distance
+                paths[neighbor] = candidate_path
+
+    return {
+        node: {
+            "reachable": node in paths,
+            "cost": distances[node] if node in paths else None,
+            "path": list(paths[node]) if node in paths else None,
+            "next_hop": paths[node][1] if node in paths and len(paths[node]) > 1 else None,
+        }
+        for node in graph
+    }
 
 
 link_settings = {}
@@ -226,39 +292,6 @@ def run_trace(args):
             print(f"{kind} path: {' -> '.join(hops)}")
 
 
-if len(sys.argv) > 1 and sys.argv[1] == "trace":
-    run_trace(sys.argv[2:])
-    sys.exit()
-
-
-devices, warnings, link_conditions = load_config(CONFIG_FILE)
-validate_link_conditions(link_conditions, devices)
-name = input(f"Which node? ({', '.join(devices)}): ").strip().upper()
-if name not in devices:
-    sys.exit(f"Unknown node: {name}")
-me = devices[name]
-
-run_id = input("Run ID (enter the same value on every node): ").strip()
-if not run_id:
-    sys.exit("Run ID cannot be empty")
-
-safe_run_id = re.sub(r"[^A-Za-z0-9_-]", "_", run_id)
-log_path = Path("logs") / f"{safe_run_id}_{name}.jsonl"
-log_path.parent.mkdir(parents=True, exist_ok=True)
-if log_path.exists():
-    print(f"WARNING: {log_path} already exists, so this run will be added to it. "
-          "Use a new run ID to keep runs separate.")
-log_lock = threading.Lock()
-pending_requests = {}
-pending_lock = threading.Lock()
-
-serverSocket = socket(AF_INET, SOCK_DGRAM)
-try:
-    serverSocket.bind(tuple(me["udp"]))
-except OSError as e:
-    sys.exit(f"Startup error: {name} can't use UDP {me['udp'][0]}:{me['udp'][1]} ({e})")
-
-
 def log_event(event, packet=None, next_hop=None, reason=None):
     packet = packet if isinstance(packet, dict) else {}
     record = {
@@ -283,14 +316,21 @@ def log_event(event, packet=None, next_hop=None, reason=None):
 
 
 def next_hop(dst):
-    return me["routes"].get(dst)
+    destination = address_owner.get(dst)
+    if destination is None:
+        return None
+    route = forwarding_table[destination]
+    return route["next_hop"] if route["reachable"] else None
 
 
 def transmit(packet, event):
     hop = next_hop(packet["dst"])
     if hop is None:
-        log_event("drop", packet, reason="unknown_destination")
-        print(f"{name}: no route to {packet['dst']}, dropped")
+        known_destination = packet["dst"] in address_owner
+        reason = "unreachable_destination" if known_destination else "unknown_destination"
+        log_event("drop", packet, reason=reason)
+        print(f"{name}: {'unreachable destination' if known_destination else 'unknown destination'} "
+              f"{packet['dst']}, dropped")
         return False
     if hop not in me["neighbors"]:
         log_event("drop", packet, next_hop=hop, reason="invalid_next_hop")
@@ -435,19 +475,76 @@ def receive():
             transmit(forwarded_packet, "forward")
 
 
-for condition in setup_links(link_conditions):
-    print(f"Link condition on {name} -> {condition['to']}: loss_rate {condition['loss_rate']}, "
-          f"delay {condition['delay_ms']} ms, seed {condition['seed']}")
-for warning in warnings:
-    print(f"WARNING: {warning}")
-threading.Thread(target=receive, daemon=True).start()
-threading.Thread(target=timeout_monitor, daemon=True).start()
-print(f"{name} is ready to receive; writing logs to {log_path}")
-print("To send, type: <destination IP> <message>   e.g.  10.0.0.2 hello")
+def main():
+    global address_owner, devices, forwarding_table, link_conditions, log_lock
+    global log_path, me, name, pending_lock, pending_requests, run_id, serverSocket
 
-while True:
-    dst, separator, text = input().partition(" ")
-    if separator and dst and text:
-        start_request(dst, text)
-    else:
-        print("Enter a destination IP followed by a message.")
+    if len(sys.argv) > 1 and sys.argv[1] == "trace":
+        run_trace(sys.argv[2:])
+        return
+
+    script_directory = Path(__file__).resolve().parent
+    config_path = sys.argv[1] if len(sys.argv) > 1 else script_directory / "config.json"
+    topology_path = sys.argv[2] if len(sys.argv) > 2 else script_directory / "topology.json"
+    devices, warnings, link_conditions = load_config(config_path)
+    graph = load_topology(topology_path)
+    if set(graph) != set(devices):
+        raise ValueError(f"Topology nodes in {topology_path} must match devices in {config_path}")
+    for device, neighbors in graph.items():
+        devices[device]["neighbors"] = sorted(neighbors)
+    for device, details in devices.items():
+        if details["role"] == "host":
+            if any(devices[neighbor]["role"] == "host" for neighbor in details["neighbors"]):
+                raise ValueError(f"{device}: hosts must connect through routers")
+
+    validate_link_conditions(link_conditions, devices)
+    name = input(f"Which node? ({', '.join(devices)}): ").strip().upper()
+    if name not in devices:
+        sys.exit(f"Unknown node: {name}")
+    me = devices[name]
+    forwarding_table = get_forwarding_table(topology_path, name)
+    address_owner = {details["address"]: device for device, details in devices.items()}
+    for device, details in devices.items():
+        if details["role"] == "host" and not forwarding_table[device]["reachable"]:
+            warnings.append(f"No route to {device} ({details['address']})")
+
+    run_id = input("Run ID (enter the same value on every node): ").strip()
+    if not run_id:
+        sys.exit("Run ID cannot be empty")
+
+    safe_run_id = re.sub(r"[^A-Za-z0-9_-]", "_", run_id)
+    log_path = Path("logs") / f"{safe_run_id}_{name}.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if log_path.exists():
+        print(f"WARNING: {log_path} already exists, so this run will be added to it. "
+              "Use a new run ID to keep runs separate.")
+    log_lock = threading.Lock()
+    pending_requests = {}
+    pending_lock = threading.Lock()
+
+    serverSocket = socket(AF_INET, SOCK_DGRAM)
+    try:
+        serverSocket.bind(tuple(me["udp"]))
+    except OSError as error:
+        sys.exit(f"Startup error: {name} can't use UDP {me['udp'][0]}:{me['udp'][1]} ({error})")
+
+    for condition in setup_links(link_conditions):
+        print(f"Link condition on {name} -> {condition['to']}: loss_rate {condition['loss_rate']}, "
+              f"delay {condition['delay_ms']} ms, seed {condition['seed']}")
+    for warning in warnings:
+        print(f"WARNING: {warning}")
+    threading.Thread(target=receive, daemon=True).start()
+    threading.Thread(target=timeout_monitor, daemon=True).start()
+    print(f"{name} is ready to receive; writing logs to {log_path}")
+    print("To send, type: <destination IP> <message>   e.g.  10.0.0.2 hello")
+
+    while True:
+        dst, separator, text = input().partition(" ")
+        if separator and dst and text:
+            start_request(dst, text)
+        else:
+            print("Enter a destination IP followed by a message.")
+
+
+if __name__ == "__main__":
+    main()
