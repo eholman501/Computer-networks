@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import random
 import re
 import sys
@@ -10,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from socket import AF_INET, SOCK_DGRAM, socket
 
+import links
+
 INITIAL_HOP_LIMIT = 16
 REQUEST_TIMEOUT_SECONDS = 5.0
 MAX_PACKET_BYTES = 1200
@@ -19,9 +22,17 @@ PACKET_FIELDS = {
 }
 
 
+def link_key(a, b):
+    return tuple(sorted((a, b)))
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def load_config(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             config = json.load(f)
     except FileNotFoundError:
         sys.exit(f"Config error: {path} not found")
@@ -64,26 +75,41 @@ def load_config(path):
     return devices, warnings, config.get("link_conditions", [])
 
 
-def load_topology(path):
-    try:
-        with open(path, encoding="utf-8") as topology_file:
-            topology = json.load(topology_file)
-    except json.JSONDecodeError as error:
-        raise ValueError(f"Topology error in {path}, line {error.lineno}: {error.msg}") from error
+def parse_topology(topology):
+    """Parse and validate topology from either a file path or a dictionary."""
+    if isinstance(topology, (str, Path)):
+        try:
+            with open(topology, encoding="utf-8") as topology_file:
+                topology_data = json.load(topology_file)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Topology error in {topology}, line {error.lineno}: {error.msg}") from error
+    elif isinstance(topology, dict):
+        topology_data = topology
+    else:
+        raise TypeError(f"Topology must be a file path or dict, not {type(topology).__name__}")
 
-    nodes = topology.get("nodes") if isinstance(topology, dict) else None
-    links = topology.get("links") if isinstance(topology, dict) else None
+    # Support an already-constructed adjacency graph: {node: {neighbor: cost}}
+    if (
+        topology_data
+        and isinstance(topology_data, dict)
+        and "nodes" not in topology_data
+        and all(isinstance(v, dict) for v in topology_data.values())
+    ):
+        return {node: dict(neighbors) for node, neighbors in topology_data.items()}
+
+    nodes = topology_data.get("nodes") if isinstance(topology_data, dict) else None
+    links_list = topology_data.get("links") if isinstance(topology_data, dict) else None
     if not isinstance(nodes, list) or not nodes or not all(isinstance(node, str) for node in nodes):
-        raise ValueError(f"Topology error: {path} must contain a non-empty 'nodes' list")
+        raise ValueError("Topology error: must contain a non-empty 'nodes' list")
     if len(set(nodes)) != len(nodes):
-        raise ValueError(f"Topology error: {path} contains duplicate node IDs")
-    if not isinstance(links, list):
-        raise ValueError(f"Topology error: {path} must contain a 'links' list")
+        raise ValueError("Topology error: contains duplicate node IDs")
+    if not isinstance(links_list, list):
+        raise ValueError("Topology error: must contain a 'links' list")
 
     graph = {node: {} for node in nodes}
     errors = []
     seen_links = set()
-    for index, link in enumerate(links, start=1):
+    for index, link in enumerate(links_list, start=1):
         label = f"link {index}"
         if not isinstance(link, dict):
             errors.append(f"{label} must be an object")
@@ -105,7 +131,7 @@ def load_topology(path):
         if not is_number(cost) or not math.isfinite(cost) or cost <= 0:
             errors.append(f"{label} cost must be a finite positive number")
             continue
-        edge = tuple(sorted((source, destination)))
+        edge = link_key(source, destination)
         if edge in seen_links:
             errors.append(f"link {source} - {destination} is listed more than once")
             continue
@@ -113,15 +139,38 @@ def load_topology(path):
         graph[source][destination] = cost
         graph[destination][source] = cost
     if errors:
-        raise ValueError("Topology errors in {}:\n  {}".format(path, "\n  ".join(errors)))
+        raise ValueError("Topology errors:\n  {}".format("\n  ".join(errors)))
     return graph
 
 
-def get_forwarding_table(topology_file, router_id):
-    """Return shortest paths from router_id using custom Dijkstra's algorithm."""
-    graph = load_topology(topology_file)
+def load_topology(path):
+    return parse_topology(path)
+
+
+def get_forwarding_table(topology, router_id, disabled_links=None):
+    """Return shortest paths from router_id using custom Dijkstra's algorithm.
+
+    Parameters:
+        topology: Path to topology JSON file, or parsed topology dict / graph.
+        router_id: Node ID to compute forwarding table from.
+        disabled_links: Optional iterable of (node1, node2) links to ignore.
+
+    Returns:
+        Dict mapping each node to:
+            'reachable': bool
+            'cost': float/int or None
+            'path': list of node IDs or None
+            'next_hop': immediate next hop node ID or None
+    """
+    graph = parse_topology(topology)
     if router_id not in graph:
         raise ValueError(f"Unknown router ID: {router_id}")
+
+    down = set()
+    if disabled_links:
+        for link in disabled_links:
+            if isinstance(link, (list, tuple)) and len(link) == 2:
+                down.add(link_key(link[0], link[1]))
 
     distances = {router_id: 0}
     paths = {router_id: (router_id,)}
@@ -134,6 +183,8 @@ def get_forwarding_table(topology_file, router_id):
         unvisited.remove(current)
         for neighbor, cost in sorted(graph[current].items()):
             if neighbor not in unvisited:
+                continue
+            if link_key(current, neighbor) in down:
                 continue
             candidate_distance = distances[current] + cost
             candidate_path = paths[current] + (neighbor,)
@@ -153,72 +204,6 @@ def get_forwarding_table(topology_file, router_id):
     }
 
 
-link_settings = {}
-
-
-def is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def validate_link_conditions(conditions, devices):
-    if not isinstance(conditions, list):
-        sys.exit("Config error: link_conditions must be a list")
-    errors = []
-    seen = set()
-    for i, c in enumerate(conditions, start=1):
-        where = f"link_conditions entry {i}"
-        if not isinstance(c, dict):
-            errors.append(f"{where}: must be an object")
-            continue
-        missing = [k for k in ("from", "to", "loss_rate", "delay_ms", "seed") if k not in c]
-        if missing:
-            errors.append(f"{where}: missing {', '.join(missing)}")
-            continue
-        src, dst = c["from"], c["to"]
-        if not (isinstance(src, str) and isinstance(dst, str)) or src not in devices or dst not in devices:
-            errors.append(f"{where}: {src} -> {dst} uses a device that isn't in the config")
-        elif dst not in devices[src]["neighbors"]:
-            errors.append(f"{where}: {src} and {dst} aren't neighbors, so there's no link between them")
-        elif (src, dst) in seen:
-            errors.append(f"{where}: {src} -> {dst} is listed more than once")
-        else:
-            seen.add((src, dst))
-        if not is_number(c["loss_rate"]) or not 0 <= c["loss_rate"] <= 1:
-            errors.append(f"{where}: loss_rate must be a number from 0 to 1")
-        if not is_number(c["delay_ms"]) or c["delay_ms"] < 0:
-            errors.append(f"{where}: delay_ms must be a number of 0 or more")
-        if type(c["seed"]) is not int:
-            errors.append(f"{where}: seed must be a whole number")
-    if errors:
-        sys.exit("Config errors in link_conditions:\n  " + "\n  ".join(errors))
-
-
-def setup_links(conditions):
-    mine = [c for c in conditions if c["from"] == name]
-    for c in mine:
-        link_settings[c["to"]] = (c["loss_rate"], c["delay_ms"], random.Random(c["seed"]))
-        log_event("link_condition", next_hop=c["to"],
-                  reason=f"loss_rate={c['loss_rate']} delay_ms={c['delay_ms']} seed={c['seed']}")
-    return mine
-
-
-def send_on_link(data, hop):
-    endpoint = tuple(devices[hop]["udp"])
-    if hop not in link_settings:
-        serverSocket.sendto(data, endpoint)
-        return "sent"
-    loss_rate, delay_ms, rng = link_settings[hop]
-    if rng.random() < loss_rate:
-        return "lost"
-    if delay_ms > 0:
-        timer = threading.Timer(delay_ms / 1000, serverSocket.sendto, args=(data, endpoint))
-        timer.daemon = True
-        timer.start()
-        return "delayed"
-    serverSocket.sendto(data, endpoint)
-    return "sent"
-
-
 def log_time(record):
     return datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00"))
 
@@ -229,18 +214,25 @@ def ms_between(start, end):
 
 def run_trace(args):
     if len(args) not in (1, 2):
-        sys.exit("usage: python forward.py trace <run_id> [message_id]")
+        sys.exit("usage: python Forwarding.py trace <run_id> [message_id]")
     trace_run = args[0]
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", trace_run)
     records = []
-    for log_file in sorted(Path("logs").glob(f"{safe}_*.jsonl")):
-        for line in log_file.read_text(encoding="utf-8").splitlines():
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if record.get("run_id") == trace_run:
-                records.append(record)
+    log_dirs = [Path("logs"), Path(__file__).resolve().parent / "logs"]
+    seen_files = set()
+    for log_dir in log_dirs:
+        if log_dir.exists():
+            for log_file in sorted(log_dir.glob(f"{safe}_*.jsonl")):
+                if log_file.resolve() in seen_files:
+                    continue
+                seen_files.add(log_file.resolve())
+                for line in log_file.read_text(encoding="utf-8").splitlines():
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if record.get("run_id") == trace_run:
+                        records.append(record)
     if not records:
         sys.exit(f"No logs found for run {trace_run} in the logs folder")
     records.sort(key=lambda r: r["timestamp"])
@@ -265,7 +257,7 @@ def run_trace(args):
             print(f"  {request['message_id'][:8]:<10} {request['src']:<10} {request['dst']:<10} {result}")
         missing = 100 * timed_out / len(requests) if requests else 0
         print(f"Total: {len(requests)} requests, {matched} matched, {timed_out} timed out ({missing:.0f}% missing)")
-        print(f"To trace one: python forward.py trace {trace_run} <message_id>")
+        print(f"To trace one: python Forwarding.py trace {trace_run} <message_id>")
         return
 
     wanted = args[1]
@@ -294,10 +286,12 @@ def run_trace(args):
 
 def log_event(event, packet=None, next_hop=None, reason=None):
     packet = packet if isinstance(packet, dict) else {}
+    current_run_id = packet.get("run_id") or (run_id if "run_id" in globals() else "init")
+    current_device = name if "name" in globals() else "unknown"
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
-        "run_id": packet.get("run_id", run_id),
-        "device": name,
+        "run_id": current_run_id,
+        "device": current_device,
         "message_id": packet.get("message_id"),
         "correlation_id": packet.get("correlation_id"),
         "message_type": packet.get("message_type"),
@@ -310,17 +304,21 @@ def log_event(event, packet=None, next_hop=None, reason=None):
     if reason is not None:
         record["reason"] = reason
 
-    with log_lock:
-        with log_path.open("a", encoding="utf-8") as log_file:
-            log_file.write(json.dumps(record, separators=(",", ":")) + "\n")
+    if "log_lock" in globals() and "log_path" in globals():
+        with log_lock:
+            with log_path.open("a", encoding="utf-8") as log_file:
+                log_file.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 def next_hop(dst):
     destination = address_owner.get(dst)
     if destination is None:
         return None
-    route = forwarding_table[destination]
-    return route["next_hop"] if route["reachable"] else None
+    with table_lock:
+        route = forwarding_table.get(destination)
+    if not route or not route["reachable"]:
+        return None
+    return route["next_hop"]
 
 
 def transmit(packet, event):
@@ -342,8 +340,13 @@ def transmit(packet, event):
         print(f"{name}: packet is over {MAX_PACKET_BYTES} bytes, dropped")
         return False
 
+    result = links.send(data, hop, packet)
+    if result == "link_down":
+        log_event("drop", packet, next_hop=hop, reason="link_down")
+        print(f"{name}: link {name}->{hop} is DOWN, refused transmission for {packet['message_id']}")
+        return False
+
     log_event(event, packet, next_hop=hop)
-    result = send_on_link(data, hop)
     print(
         f"{name}: {event} {packet['message_id']} "
         f"{packet['src']} -> {packet['dst']} via {hop} "
@@ -413,8 +416,14 @@ def valid_packet(packet):
 def receive():
     while True:
         try:
-            message, _ = serverSocket.recvfrom(65535)
+            message, sender_endpoint = serverSocket.recvfrom(65535)
         except ConnectionResetError:
+            continue
+
+        neighbor, drop_reason = links.accept(sender_endpoint)
+        if drop_reason == "link_down":
+            log_event("drop", next_hop=neighbor, reason="link_down")
+            print(f"{name}: dropped incoming packet from {neighbor} (link is down)")
             continue
 
         if len(message) > MAX_PACKET_BYTES:
@@ -475,9 +484,26 @@ def receive():
             transmit(forwarded_packet, "forward")
 
 
+def recompute_routes(down_links=None):
+    global forwarding_table
+    with table_lock:
+        forwarding_table = get_forwarding_table(topology_path, name, disabled_links=links.down_links)
+    down_list = sorted(list(links.down_links))
+    log_event("recompute", reason=f"down_links={down_list}")
+    print(f"\n{name}: routes recomputed due to topology change. Down links: {down_list}")
+    for dev, info in sorted(forwarding_table.items()):
+        if dev in devices and devices[dev]["role"] == "host" and dev != name:
+            status = (
+                f"via {info['next_hop']} (cost {info['cost']}, path {' -> '.join(info['path'])})"
+                if info["reachable"] else "UNREACHABLE"
+            )
+            print(f"  {dev} ({devices[dev]['address']}): {status}")
+
+
 def main():
     global address_owner, devices, forwarding_table, link_conditions, log_lock
     global log_path, me, name, pending_lock, pending_requests, run_id, serverSocket
+    global table_lock, topology_path
 
     if len(sys.argv) > 1 and sys.argv[1] == "trace":
         run_trace(sys.argv[2:])
@@ -497,16 +523,12 @@ def main():
             if any(devices[neighbor]["role"] == "host" for neighbor in details["neighbors"]):
                 raise ValueError(f"{device}: hosts must connect through routers")
 
-    validate_link_conditions(link_conditions, devices)
+    links.validate(link_conditions, devices)
     name = input(f"Which node? ({', '.join(devices)}): ").strip().upper()
     if name not in devices:
         sys.exit(f"Unknown node: {name}")
     me = devices[name]
-    forwarding_table = get_forwarding_table(topology_path, name)
     address_owner = {details["address"]: device for device, details in devices.items()}
-    for device, details in devices.items():
-        if details["role"] == "host" and not forwarding_table[device]["reachable"]:
-            warnings.append(f"No route to {device} ({details['address']})")
 
     run_id = input("Run ID (enter the same value on every node): ").strip()
     if not run_id:
@@ -519,6 +541,7 @@ def main():
         print(f"WARNING: {log_path} already exists, so this run will be added to it. "
               "Use a new run ID to keep runs separate.")
     log_lock = threading.Lock()
+    table_lock = threading.Lock()
     pending_requests = {}
     pending_lock = threading.Lock()
 
@@ -528,22 +551,50 @@ def main():
     except OSError as error:
         sys.exit(f"Startup error: {name} can't use UDP {me['udp'][0]}:{me['udp'][1]} ({error})")
 
-    for condition in setup_links(link_conditions):
-        print(f"Link condition on {name} -> {condition['to']}: loss_rate {condition['loss_rate']}, "
-              f"delay {condition['delay_ms']} ms, seed {condition['seed']}")
+    # Wire recompute trigger and setup links failure layer
+    links.recompute_trigger = recompute_routes
+    links.setup(name, devices, serverSocket, link_conditions, log_event)
+
+    # Initial forwarding table computation (taking any startup-disabled links into account)
+    with table_lock:
+        forwarding_table = get_forwarding_table(topology_path, name, disabled_links=links.down_links)
+
+    for device, details in devices.items():
+        if details["role"] == "host" and not forwarding_table[device]["reachable"]:
+            warnings.append(f"No route to {device} ({details['address']})")
+
     for warning in warnings:
         print(f"WARNING: {warning}")
+
     threading.Thread(target=receive, daemon=True).start()
     threading.Thread(target=timeout_monitor, daemon=True).start()
+
     print(f"{name} is ready to receive; writing logs to {log_path}")
-    print("To send, type: <destination IP> <message>   e.g.  10.0.0.2 hello")
+    print("Commands:")
+    print("  <destination IP> <message>   Send packet (e.g. 10.0.0.2 hello)")
+    print("  routes                       Show current forwarding table")
 
     while True:
-        dst, separator, text = input().partition(" ")
+        try:
+            line = input().strip()
+        except EOFError:
+            break
+        if not line:
+            continue
+        if line.lower() in ("routes", "table", "forwarding"):
+            with table_lock:
+                print(f"Current forwarding table for {name}:")
+                for node, entry in sorted(forwarding_table.items()):
+                    if entry["reachable"]:
+                        print(f"  {node:<6}: next_hop={entry['next_hop']} cost={entry['cost']} path={' -> '.join(entry['path'])}")
+                    else:
+                        print(f"  {node:<6}: UNREACHABLE")
+            continue
+        dst, separator, text = line.partition(" ")
         if separator and dst and text:
             start_request(dst, text)
         else:
-            print("Enter a destination IP followed by a message.")
+            print("Enter a destination IP followed by a message, or 'routes'.")
 
 
 if __name__ == "__main__":

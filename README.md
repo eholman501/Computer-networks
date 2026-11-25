@@ -1,24 +1,40 @@
 # Computer-networks
 
-## Forwarding
+## Forwarding & Routing Engine
 
-Run the network with:
+### 1. Running a Node
+Run any router or host with:
+```bash
+python Computer-networks/Forwarding.py
+```
+Or from within the `Computer-networks` folder:
+```bash
+python Forwarding.py
+```
+You will be prompted for:
+1. **Node name:** `H1`, `RA`, `RB`, `RC`, `RD`, or `H2`
+2. **Run ID:** Any shared string identifying the experiment run (e.g. `run1`)
 
-```text
-python Computer-networks\Forwarding.py
+**Commands inside a running node:**
+- `<destination IP> <message>` (e.g. `10.0.0.2 hello`) — Sends a probe/request.
+- `routes` — Displays the current forwarding table, costs, and full paths.
+
+---
+
+### 2. Failure Controller (`links.py`)
+Control virtual links dynamically in another terminal:
+```bash
+python Computer-networks/links.py status         # Show status of all links
+python Computer-networks/links.py down RB RD     # Disable link between RB and RD
+python Computer-networks/links.py up RB RD       # Re-enable link between RB and RD
+python Computer-networks/links.py reset          # Re-enable all links
 ```
 
-`Computer-networks\config.json` contains device addresses and UDP endpoints.
-`Computer-networks\topology.json` defines the undirected links and their
-positive costs. Change a link's `cost` to configure the routing preference.
-The forwarding table is calculated at startup with the project's Dijkstra
-implementation; each destination entry includes its total cost and full path.
-Equal-cost routes use the lexicographically smallest full path. Unreachable
-destinations remain in the table with `reachable: false` and are dropped
-explicitly when addressed.
+---
 
-Alternate files can be provided as:
-
-```text
-python Computer-networks\Forwarding.py <config-file> <topology-file>
+### 3. Tracing Packet Paths
+After sending probes, trace what happened across all nodes:
+```bash
+python Computer-networks/Forwarding.py trace <run_id>
+python Computer-networks/Forwarding.py trace <run_id> <message_id>
 ```
