@@ -1,0 +1,23 @@
+Message 73e02c4c-4601-4390-9460-237f855a6f6e in run controlled_failure1
+       time  device event             type      src -> dst             next hop hop  reason
+      0.0ms  H1     send              request   10.0.0.1 -> 10.0.0.2   RA        16  
+      0.3ms  RA     receive           request   10.0.0.1 -> 10.0.0.2             16  
+      1.3ms  RA     forward           request   10.0.0.1 -> 10.0.0.2   RC        15  
+      1.6ms  RC     receive           request   10.0.0.1 -> 10.0.0.2             15  
+      2.4ms  RC     forward           request   10.0.0.1 -> 10.0.0.2   RD        14  
+      2.6ms  RD     receive           request   10.0.0.1 -> 10.0.0.2             14  
+      3.3ms  RD     forward           request   10.0.0.1 -> 10.0.0.2   H2        13  
+      3.4ms  H2     receive           request   10.0.0.1 -> 10.0.0.2             13  
+      3.9ms  H2     deliver           request   10.0.0.1 -> 10.0.0.2             13  
+      4.7ms  H2     send              response  10.0.0.2 -> 10.0.0.1   RD        16  
+      5.0ms  RD     receive           response  10.0.0.2 -> 10.0.0.1             16  
+      5.7ms  RD     forward           response  10.0.0.2 -> 10.0.0.1   RC        15  
+      5.8ms  RC     receive           response  10.0.0.2 -> 10.0.0.1             15  
+      6.3ms  RC     forward           response  10.0.0.2 -> 10.0.0.1   RA        14  
+      6.4ms  RA     receive           response  10.0.0.2 -> 10.0.0.1             14  
+      7.0ms  RA     forward           response  10.0.0.2 -> 10.0.0.1   H1        13  
+      7.1ms  H1     receive           response  10.0.0.2 -> 10.0.0.1             13  
+      7.5ms  H1     deliver           response  10.0.0.2 -> 10.0.0.1             13  
+      7.9ms  H1     response_matched  response  10.0.0.2 -> 10.0.0.1             13  
+request path: H1 -> RA -> RC -> RD -> H2
+response path: H2 -> RD -> RC -> RA -> H1

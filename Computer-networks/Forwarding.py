@@ -397,6 +397,11 @@ def start_request(dst, text):
         with pending_lock:
             pending_requests.pop(correlation_id, None)
 
+def probe_loop(dst, count=60, interval=1.0):
+    for i in range(count):
+        start_request(dst, f"probe_{i + 1}")
+        time.sleep(interval)
+    print("Probe loop completed.")
 
 def timeout_monitor():
     while True:
@@ -437,9 +442,9 @@ def receive():
             continue
 
         neighbor, drop_reason = links.accept(sender_endpoint)
-        if drop_reason == "link_down":
-            log_event("drop", next_hop=neighbor, reason="link_down")
-            print(f"{name}: dropped incoming packet from {neighbor} (link is down)")
+        if drop_reason is not None:
+            log_event("drop", next_hop=neighbor, reason=drop_reason)
+            print(f"{name}: dropped incoming packet from {sender_endpoint} ({drop_reason})")
             continue
 
         if len(message) > MAX_PACKET_BYTES:
@@ -596,6 +601,13 @@ def main():
         except EOFError:
             break
         if not line:
+            continue
+        if line.lower() == "probe":
+            threading.Thread(
+                target=probe_loop,
+                args=("10.0.0.2",),
+                daemon = True
+            ).start()
             continue
         if line.lower() in ("routes", "table", "forwarding"):
             with table_lock:

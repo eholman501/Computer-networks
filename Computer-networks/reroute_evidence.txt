@@ -1,0 +1,23 @@
+Message 71e79820-9be8-443d-a618-73d2a6088f39 in run failure_test1
+       time  device event             type      src -> dst             next hop hop  reason
+      0.0ms  H1     send              request   10.0.0.1 -> 10.0.0.2   RA        16  
+      0.1ms  RA     receive           request   10.0.0.1 -> 10.0.0.2             16  
+      0.5ms  RA     forward           request   10.0.0.1 -> 10.0.0.2   RC        15  
+      0.7ms  RC     receive           request   10.0.0.1 -> 10.0.0.2             15  
+      1.0ms  RC     forward           request   10.0.0.1 -> 10.0.0.2   RD        14  
+      1.2ms  RD     receive           request   10.0.0.1 -> 10.0.0.2             14  
+      1.4ms  RD     forward           request   10.0.0.1 -> 10.0.0.2   H2        13  
+      1.5ms  H2     receive           request   10.0.0.1 -> 10.0.0.2             13  
+      1.7ms  H2     deliver           request   10.0.0.1 -> 10.0.0.2             13  
+      1.9ms  H2     send              response  10.0.0.2 -> 10.0.0.1   RD        16  
+      2.0ms  RD     receive           response  10.0.0.2 -> 10.0.0.1             16  
+      2.1ms  RD     forward           response  10.0.0.2 -> 10.0.0.1   RC        15  
+      2.2ms  RC     receive           response  10.0.0.2 -> 10.0.0.1             15  
+      2.4ms  RC     forward           response  10.0.0.2 -> 10.0.0.1   RA        14  
+      2.5ms  RA     receive           response  10.0.0.2 -> 10.0.0.1             14  
+      2.7ms  RA     forward           response  10.0.0.2 -> 10.0.0.1   H1        13  
+      2.9ms  H1     receive           response  10.0.0.2 -> 10.0.0.1             13  
+      3.2ms  H1     deliver           response  10.0.0.2 -> 10.0.0.1             13  
+      3.5ms  H1     response_matched  response  10.0.0.2 -> 10.0.0.1             13  
+request path: H1 -> RA -> RC -> RD -> H2
+response path: H2 -> RD -> RC -> RA -> H1

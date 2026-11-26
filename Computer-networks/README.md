@@ -30,6 +30,8 @@ python links.py up RB RD       # Re-enable link between RB and RD
 python links.py reset          # Re-enable all links
 ```
 
+When nodes use a custom topology, pass the same file to the controller with `python links.py --topology PATH status` (or use `down` or `up` in place of `status`). Link up/down applies in both directions. Each `link_conditions` entry applies from its source to its destination. Add a reverse entry for two-way loss or delay.
+
 ---
 
 ### 3. Tracing Packet Paths

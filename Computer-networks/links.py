@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import random
 import socket
@@ -21,6 +22,43 @@ node = {}
 
 def link_key(a, b):
     return tuple(sorted((a, b)))
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def validate(conditions, devices):
+    if not isinstance(conditions, list):
+        sys.exit("Config error: link_conditions must be a list")
+    errors = []
+    seen = set()
+    for i, c in enumerate(conditions, start=1):
+        where = f"link_conditions entry {i}"
+        if not isinstance(c, dict):
+            errors.append(f"{where}: must be an object")
+            continue
+        missing = [k for k in ("from", "to", "loss_rate", "delay_ms", "seed") if k not in c]
+        if missing:
+            errors.append(f"{where}: missing {', '.join(missing)}")
+            continue
+        src, dst = c["from"], c["to"]
+        if not (isinstance(src, str) and isinstance(dst, str)) or src not in devices or dst not in devices:
+            errors.append(f"{where}: {src} -> {dst} uses a device that isn't in the config")
+        elif dst not in devices[src]["neighbors"]:
+            errors.append(f"{where}: {src} and {dst} aren't neighbors, so there's no link between them")
+        elif (src, dst) in seen:
+            errors.append(f"{where}: {src} -> {dst} is listed more than once")
+        else:
+            seen.add((src, dst))
+        if not is_number(c["loss_rate"]) or not 0 <= c["loss_rate"] <= 1:
+            errors.append(f"{where}: loss_rate must be a number from 0 to 1")
+        if not is_number(c["delay_ms"]) or not 0 <= c["delay_ms"] < math.inf:
+            errors.append(f"{where}: delay_ms must be a finite number of 0 or more")
+        if type(c["seed"]) is not int:
+            errors.append(f"{where}: seed must be a whole number")
+    if errors:
+        sys.exit("Config errors in link_conditions:\n  " + "\n  ".join(errors))
 
 
 def read_events():
@@ -129,12 +167,6 @@ def send_after_delay(data, neighbor, endpoint, packet):
 def accept(endpoint):
     neighbor = node.get("endpoints", {}).get(endpoint)
     if neighbor is None:
-        port = endpoint[1]
-        for ep, n in node.get("endpoints", {}).items():
-            if ep[1] == port:
-                neighbor = n
-                break
-    if neighbor is None:
         return None, "not_a_neighbor"
     if not is_up(neighbor):
         return neighbor, "link_down"
@@ -154,11 +186,17 @@ def write_events(events):
 
 
 def controller(args):
-    usage = ("usage:\n"
+    usage = ("usage: python links.py [--topology PATH] <command>\n"
              "  python links.py down RB RD   disable the link between RB and RD\n"
              "  python links.py up RB RD     enable it again\n"
              "  python links.py status       show every link\n"
              "  python links.py reset        enable every link")
+    topology_file = TOPOLOGY_FILE
+    if args and args[0] == "--topology":
+        if len(args) < 3:
+            sys.exit(usage)
+        topology_file = Path(args[1])
+        args = args[2:]
     if not args:
         print(usage)
         return
@@ -168,12 +206,12 @@ def controller(args):
         return
 
     try:
-        with open(TOPOLOGY_FILE, encoding="utf-8") as f:
+        with open(topology_file, encoding="utf-8") as f:
             topo = json.load(f)
             nodes = set(topo.get("nodes", []))
             all_links = sorted({link_key(link["from"], link["to"]) for link in topo.get("links", [])})
     except Exception as error:
-        sys.exit(f"Can't read topology from {TOPOLOGY_FILE}: {error}")
+        sys.exit(f"Can't read topology from {topology_file}: {error}")
 
     down = down_set(read_events())
 
