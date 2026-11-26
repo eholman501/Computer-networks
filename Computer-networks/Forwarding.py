@@ -21,6 +21,22 @@ PACKET_FIELDS = {
     "src", "dst", "hop_limit", "payload",
 }
 
+# Network state and global variables (defined at module level for IDE/linters)
+name = ""
+me = {}
+devices = {}
+address_owner = {}
+forwarding_table = {}
+link_conditions = []
+topology_path = ""
+run_id = ""
+serverSocket = None
+table_lock = threading.Lock()
+log_lock = threading.Lock()
+log_path = Path("logs")
+pending_lock = threading.Lock()
+pending_requests = {}
+
 
 def link_key(a, b):
     return tuple(sorted((a, b)))
