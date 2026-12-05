@@ -1,0 +1,19 @@
+The main things I were responsible for were packet formatting and logging, then the implementation of Dijkstra's Algorithm
+and the associated topology and config files. I found the set up of Dijkstra's a bit easier than the formatting as I didn't
+have much idea how to go about formatting at first, which made it end up taking a while to figure out how to make work. A lot
+of that initial work for packet formatting ended up being changed later anyway, but the logging system remained pretty much the
+same throughout it. Some of those were easier to implement as I had done similar things in previous classes, which is also why
+I had volunteered to do the Dijkstra's part. I remembered doing a fair amount with it in my algorithm's class so, other than
+having to modify quite a bit of syntax, as I previously did the work for it in C++ and not Python, it wasn't too hard to add.
+The work I did can all be seen in the github pull requests as I made sure to make branches and PRs instead of directly
+commiting to the main branch. We didn't have many changes to expected work that we agreed on as we had a pretty loose idea to
+begin with and changed things as we went. I think our communication there was good as we were able to divide things up pretty 
+well. I believe Elijah did the most though, much of the initial set up was done by him and when it came to the packet 
+formatting I was working off of what he already made. I don't really remember what all Ryan did if I am being honest. I know
+he had one major commit at the end which he put a fair amount of effort into, but prior to that I think he was mainly working
+on commenting code and the reports. Commenting the code is something I definitely could have been better about as well, I 
+didn't do a great job of it when I was making things as I tended to work on things in one longer sitting or a few sittings
+over the course of a few days and not a lot over time. As such, I didn't remember to comment things much as I tended to 
+remember what they did, but it wasn't very helpful for the rest of my group. We also didn't do much collaborative debugging 
+or anything, it was primarily code review after committing something and each person would test what they did to make sure 
+it was working before committing. 
